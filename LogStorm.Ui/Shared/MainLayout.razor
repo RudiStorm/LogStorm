@@ -1,0 +1,60 @@
+@inherits LayoutComponentBase
+@using LogAuditExplorer.App.UI.Theme
+@inject NavigationManager Navigation
+
+<MudThemeProvider Theme="AppTheme.Theme" @bind-IsDarkMode="_isDarkMode" />
+<MudPopoverProvider />
+<MudDialogProvider />
+<MudSnackbarProvider />
+
+<MudLayout>
+    <div class="app-shell">
+        <nav class="app-sidebar">
+            <div class="sidebar-brand">LA</div>
+            <MudNavMenu Class="sidebar-nav">
+                <MudNavLink Href="/" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.Home" />
+                <MudNavLink Href="/events" Icon="@Icons.Material.Filled.ListAlt" />
+            </MudNavMenu>
+            <div class="sidebar-footer">
+                <MudIconButton Icon="@Icons.Material.Filled.Settings" Color="Color.Default" Href="/" />
+            </div>
+        </nav>
+
+        <div class="app-main">
+            <header class="app-topbar">
+                <div class="topbar-left">
+                    <MudText Typo="Typo.caption" Class="breadcrumb">Observability / @PageTitle</MudText>
+                    <MudText Typo="Typo.h6" Class="page-title">@PageTitle</MudText>
+                </div>
+                <div class="topbar-actions">
+                    <MudSwitch T="bool" @bind-checked="_isDarkMode" Color="Color.Primary" Class="dark-mode-toggle" />
+                    <MudButton Href="/" Variant="Variant.Text" Color="Color.Inherit" Class="topbar-docs">Docs</MudButton>
+                </div>
+            </header>
+
+            <MudMainContent>
+                <MudContainer MaxWidth="MaxWidth.False" Class="content-shell">
+                    <div class="page-frame">
+                        @Body
+                    </div>
+                </MudContainer>
+            </MudMainContent>
+        </div>
+    </div>
+</MudLayout>
+
+@code {
+    private bool _isDarkMode = true;
+
+    private string PageTitle
+    {
+        get
+        {
+            var path = Navigation.ToBaseRelativePath(Navigation.Uri).Trim('/');
+
+            return path.StartsWith("events", StringComparison.OrdinalIgnoreCase)
+                ? "Events"
+                : "Home";
+        }
+    }
+}

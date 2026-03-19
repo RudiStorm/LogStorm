@@ -1,0 +1,40 @@
+@namespace LogAuditExplorer.App.UI.Components.Explorer
+@using LogAuditExplorer.App.UI.Models
+
+@if (Filters.Count > 0)
+{
+    <MudChipSet T="string" Class="filter-chips">
+        @foreach (var filter in Filters)
+        {
+            <MudChip T="string" OnClose="() => OnRemove.InvokeAsync(filter)">
+                @FormatFilter(filter)
+            </MudChip>
+        }
+    </MudChipSet>
+}
+
+@code {
+    [Parameter]
+    public IReadOnlyList<ExplorerFilter> Filters { get; set; } = Array.Empty<ExplorerFilter>();
+
+    [Parameter]
+    public EventCallback<ExplorerFilter> OnRemove { get; set; }
+
+    private static string FormatFilter(ExplorerFilter filter)
+    {
+        var value = filter.IsQuoted ? Quote(filter.Value) : QuoteIfNeeded(filter.Value);
+        return $"{filter.Field}:{value}";
+    }
+
+    private static string QuoteIfNeeded(string value)
+        => value.Any(char.IsWhiteSpace) || value.Contains('"', StringComparison.Ordinal)
+            ? Quote(value)
+            : value;
+
+    private static string Quote(string value)
+    {
+        var escaped = value.Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("\"", "\\\"", StringComparison.Ordinal);
+        return $"\"{escaped}\"";
+    }
+}

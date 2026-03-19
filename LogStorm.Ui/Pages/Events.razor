@@ -1,0 +1,960 @@
+@page "/events"
+@using System.Globalization
+@using System.Linq
+@using System.Net.Http.Json
+@using LogAuditExplorer.App.UI.Components
+@using LogAuditExplorer.App.UI.Components.Explorer
+@using LogAuditExplorer.App.UI.Models
+@using LogAuditExplorer.App.UI.Services
+@using Microsoft.AspNetCore.WebUtilities
+@using Microsoft.Extensions.Logging
+@inject NavigationManager Navigation
+@inject ExplorerState ExplorerState
+@inject QueryParser QueryParser
+@inject ILogger<Events> Logger
+@inject HttpClient Http
+
+<MudDrawerContainer Class="explorer-drawer">
+    <MudDrawer Anchor="Anchor.Right" Variant="DrawerVariant.Temporary" Elevation="1" Class="details-drawer" @bind-Open="IsDrawerOpen">
+        <div class="drawer-header">
+            <MudText Typo="Typo.subtitle2" Class="panel-title">Event Details</MudText>
+            <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="CloseDrawer" />
+        </div>
+
+        @if (!SelectedEventId.HasValue)
+        {
+            <MudText Class="drawer-empty">Select an event to view details.</MudText>
+        }
+        else if (_detailsLoading.Contains(SelectedEventId.Value))
+        {
+            <MudText Class="drawer-empty">Loading event details...</MudText>
+        }
+        else if (_detailsErrors.TryGetValue(SelectedEventId.Value, out var drawerError) && !string.IsNullOrWhiteSpace(drawerError))
+        {
+            <MudText Class="drawer-empty">@drawerError</MudText>
+        }
+        else if (_detailsById.TryGetValue(SelectedEventId.Value, out var selected) && selected is not null)
+        {
+            <div class="drawer-body">
+                <MudTabs Rounded="true" Class="drawer-tabs">
+                    <MudTabPanel Text="Formatted">
+                        <div class="drawer-section">
+                            <MudText Typo="Typo.subtitle2" Class="panel-title">Core</MudText>
+                            <div class="drawer-grid">
+                                <div>
+                                    <div class="detail-label">Event Id</div>
+                                    <div class="detail-value detail-value--mono">@selected.Id</div>
+                                </div>
+                                <div>
+                                    <div class="detail-label">Timestamp</div>
+                                    <div class="detail-value detail-value--mono">@FormatTimestamp(selected.Timestamp)</div>
+                                </div>
+                                <div>
+                                    <div class="detail-label">Level</div>
+                                    <div class="detail-value">
+                                        <span class="level-pill level-@NormalizeLevel(selected.Level)">@((string.IsNullOrWhiteSpace(selected.Level)) ? "info" : selected.Level)</span>
+                                    </div>
+                                </div>
+                                <div>
+                                    <div class="detail-label">Service</div>
+                                    <div class="detail-value">@selected.Service</div>
+                                </div>
+                                <div>
+                                    <div class="detail-label">Env</div>
+                                    <div class="detail-value">@selected.Env</div>
+                                </div>
+                                <div>
+                                    <div class="detail-label">TraceId</div>
+                                    <div class="detail-value detail-value--mono">
+                                        @if (string.IsNullOrWhiteSpace(selected.TraceId))
+                                        {
+                                            <span>(none)</span>
+                                        }
+                                        else
+                                        {
+                                            <a href="/traces/@Uri.EscapeDataString(selected.TraceId)" @onclick:stopPropagation="true">@selected.TraceId</a>
+                                        }
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="drawer-section">
+                            <MudText Typo="Typo.subtitle2" Class="panel-title">Message</MudText>
+                            <div class="drawer-code">@selected.Message</div>
+                        </div>
+                        <div class="drawer-actions">
+                            <MudButton Variant="Variant.Outlined" Size="Size.Small" Class="drawer-action" Href="@($"/events/{selected.Id}")" Target="_blank">Open full details</MudButton>
+                        </div>
+                    </MudTabPanel>
+                    <MudTabPanel Text="JSON">
+                        <pre class="drawer-json">@selected.PropsJson</pre>
+                    </MudTabPanel>
+                    <MudTabPanel Text="Context">
+                        <MudText Class="drawer-empty">Context view (same trace, surrounding events) coming next.</MudText>
+                    </MudTabPanel>
+                </MudTabs>
+            </div>
+        }
+    </MudDrawer>
+
+    <MudMainContent>
+        <MudContainer MaxWidth="MaxWidth.False" Class="page-container">
+            <div class="explorer-topbar">
+                <div class="header-grid">
+                    <div class="header-row header-row--primary">
+                        <div class="header-title">
+                            <MudText Typo="Typo.h5" Class="page-title">Events</MudText>
+                        </div>
+                        <div class="header-controls">
+                            <TimeControls TimeRange="CurrentTimeRange"
+                                          Presets="TimePresets"
+                                          OnPresetSelected="OnPresetSelected"
+                                          OnAbsoluteChanged="OnAbsoluteChanged"
+                                          OnAutoRefreshChanged="OnAutoRefreshChanged"
+                                          OnLiveTailChanged="OnLiveTailChanged" />
+                        </div>
+                    </div>
+                    <div class="header-row header-row--query">
+                        <QueryBar QueryText="QueryText"
+                                  ParseErrors="ParseErrors"
+                                  OnQueryChanged="OnQueryChanged"
+                                  OnSearch="OnSearchAsync" />
+                    </div>
+                </div>
+                <div class="context-strip">
+                    <div class="context-item">
+                        <span class="context-label">Window</span>
+                        <span class="context-value">@GetTimeRangeLabel()</span>
+                    </div>
+                    <div class="context-item">
+                        <span class="context-label">Filters</span>
+                        <span class="context-value">@ActiveFilters.Count</span>
+                    </div>
+                    <div class="context-item">
+                        <span class="context-label">Results</span>
+                        <span class="context-value">@(Results is null ? "—" : Results.TotalCount.ToString("N0", CultureInfo.InvariantCulture))</span>
+                    </div>
+                </div>
+            </div>
+
+            <FilterChips Filters="ActiveFilters" OnRemove="OnFilterRemovedAsync" />
+
+            <div class="explorer-layout">
+                <MudPaper Class="panel sidebar">
+                    <div class="sidebar-section">
+                        <div class="section-title">Facets</div>
+
+                        <div class="facet-group">
+                        <div class="facet-title">Service</div>
+                        @foreach (var facet in GetFacetCounts(item => item.Service))
+                        {
+                            <MudButton Variant="Variant.Text" Size="Size.Small" Class="facet-item" OnClick="() => ApplyServiceFacet(facet.Value)">
+                                <span class="facet-value">@facet.Value</span>
+                                <span class="facet-count">@facet.Count</span>
+                            </MudButton>
+                        }
+                        </div>
+
+                        <div class="facet-group">
+                        <div class="facet-title">Env</div>
+                        @foreach (var facet in GetFacetCounts(item => item.Env))
+                        {
+                            <MudButton Variant="Variant.Text" Size="Size.Small" Class="facet-item" OnClick="() => ApplyEnvFacet(facet.Value)">
+                                <span class="facet-value">@facet.Value</span>
+                                <span class="facet-count">@facet.Count</span>
+                            </MudButton>
+                        }
+                        </div>
+
+                        <div class="facet-group">
+                        <div class="facet-title">Kind</div>
+                        @foreach (var facet in GetFacetCounts(item => item.Kind))
+                        {
+                            <MudButton Variant="Variant.Text" Size="Size.Small" Class="facet-item" OnClick="() => ApplyKindFacet(facet.Value)">
+                                <span class="facet-value">@facet.Value</span>
+                                <span class="facet-count">@facet.Count</span>
+                            </MudButton>
+                        }
+                        </div>
+
+                        <div class="facet-group">
+                        <div class="facet-title">Level</div>
+                        @foreach (var facet in GetFacetCounts(item => NormalizeLevel(item.Level)))
+                        {
+                            <div class="facet-static">
+                                <span class="level-pill level-@NormalizeLevel(facet.Value)">@facet.Value</span>
+                                <span class="facet-count">@facet.Count</span>
+                            </div>
+                        }
+                        </div>
+                    </div>
+
+                    <div class="sidebar-section">
+                        <SavedSearches CurrentQuery="BuildQueryDictionary()" OnApply="ApplySavedSearchAsync" />
+                    </div>
+                </MudPaper>
+
+                <MudPaper Class="panel stream-panel">
+                    <div class="panel-header">
+                        <MudText Typo="Typo.subtitle2" Class="panel-title">Event Stream</MudText>
+                        <div class="panel-actions">
+                            <MudText Typo="Typo.caption" Class="results-count">@(Results is null ? string.Empty : $"{Results.TotalCount} events")</MudText>
+                            <MudSwitch T="bool" @bind-Value="CompactMode" Color="Color.Primary" Class="compact-toggle" Label="Dense" />
+                        </div>
+                    </div>
+
+                    @{ var histogram = BuildHistogram(); }
+                    <div class="histogram-shell">
+                        <div class="histogram-frame">
+                            <div class="histogram-gridlines" aria-hidden="true"></div>
+                            <div class="histogram">
+                                @foreach (var bucket in histogram)
+                                {
+                                    <button class="histogram-bar" style="--bar-height:@bucket.Percent" @onclick="() => FocusBucketAsync(bucket)" title="@bucket.Label"></button>
+                                }
+                            </div>
+                        </div>
+                        @if (histogram.Count > 0)
+                        {
+                            var firstBucket = histogram.First();
+                            var lastBucket = histogram.Last();
+                            var midBucket = histogram[histogram.Count / 2];
+
+                            <div class="histogram-axis" aria-hidden="true">
+                                <span>@FormatTimeValue(firstBucket.Start)</span>
+                                <span>@FormatTimeValue(midBucket.Start)</span>
+                                <span>@FormatTimeValue(lastBucket.End)</span>
+                            </div>
+                        }
+                    </div>
+
+                    @if (IsLoading)
+                    {
+                        <MudText Class="status-text">Loading events...</MudText>
+                    }
+                    else if (!string.IsNullOrWhiteSpace(Error))
+                    {
+                        <MudText Class="status-text">@Error</MudText>
+                    }
+                    else if (Results is null || Results.Items.Count == 0)
+                    {
+                        <MudText Class="status-text">No events found for the selected filters.</MudText>
+                    }
+                    else
+                    {
+                        <div class="log-stream @(CompactMode ? "is-compact" : string.Empty)">
+                            @foreach (var item in Results.Items)
+                            {
+                                var levelKey = NormalizeLevel(item.Level);
+
+                                <div class="log-row level-@levelKey" tabindex="0" role="button" @onclick="() => OpenDetailsAsync(item.Id)" @onkeydown="(args) => OnEventRowKeyDown(args, item.Id)">
+                                    <div class="log-time">@FormatTimestamp(item.Timestamp)</div>
+                                    <div class="log-level">
+                                        <span class="level-pill level-@levelKey">@(string.IsNullOrWhiteSpace(item.Level) ? "info" : item.Level)</span>
+                                    </div>
+                                    <div class="log-tags">
+                                        <span class="tag">@item.Env</span>
+                                        <span class="tag">@item.Service</span>
+                                        <span class="tag">@item.Kind</span>
+                                    </div>
+                                    <div class="log-message">@item.Message</div>
+                                    <div class="log-trace">
+                                        @if (!string.IsNullOrWhiteSpace(item.TraceId))
+                                        {
+                                            <a href="/traces/@Uri.EscapeDataString(item.TraceId)" @onclick:stopPropagation="true">@item.TraceId</a>
+                                        }
+                                    </div>
+                                </div>
+                            }
+                        </div>
+
+                        <div class="pagination">
+                            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="PreviousPageAsync" Disabled="@(!CanGoPrevious)">Prev</MudButton>
+                            <span>Page @Page of @TotalPages</span>
+                            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="NextPageAsync" Disabled="@(!CanGoNext)">Next</MudButton>
+                        </div>
+                    }
+                </MudPaper>
+            </div>
+        </MudContainer>
+    </MudMainContent>
+</MudDrawerContainer>
+
+@code {
+    private bool IsLoading;
+    private string? Error;
+    private PagedResult<EventSummaryDto>? Results;
+    private Guid? SelectedEventId;
+    private readonly Dictionary<Guid, EventDetailDto?> _detailsById = new();
+    private readonly Dictionary<Guid, string?> _detailsErrors = new();
+    private readonly HashSet<Guid> _detailsLoading = new();
+    private bool CompactMode = true;
+
+    private ExplorerQuery _currentQuery = new();
+    private string QueryText = string.Empty;
+    private IReadOnlyList<ExplorerFilter> ActiveFilters = Array.Empty<ExplorerFilter>();
+    private IReadOnlyList<string> ParseErrors = Array.Empty<string>();
+    private TimeRange CurrentTimeRange = new();
+
+    private bool _initializing;
+    private bool _stateChangedDuringInit;
+    private bool _suppressNextSearch;
+    private bool _initialSearchTriggered;
+
+    private static readonly IReadOnlyList<TimeControls.TimePreset> TimePresets = new List<TimeControls.TimePreset>
+    {
+        new("last-15m", "Last 15m", TimeSpan.FromMinutes(15)),
+        new("last-1h", "Last 1h", TimeSpan.FromHours(1)),
+        new("last-6h", "Last 6h", TimeSpan.FromHours(6)),
+        new("last-24h", "Last 24h", TimeSpan.FromHours(24)),
+        new("last-7d", "Last 7d", TimeSpan.FromDays(7))
+    };
+
+    private int Page => _currentQuery.Page;
+    private bool CanGoPrevious => _currentQuery.Page > 1;
+    private bool CanGoNext => Results is not null && _currentQuery.Page * _currentQuery.PageSize < Results.TotalCount;
+    private int TotalPages => Results is null ? 0 : (int)Math.Ceiling(Results.TotalCount / (double)_currentQuery.PageSize);
+
+    protected override async Task OnInitializedAsync()
+    {
+        Logger.LogInformation("Events initialized. BaseUri: {BaseUri}", Navigation.BaseUri);
+
+        ExplorerState.StateChanged += HandleStateChanged;
+        ExplorerState.RefreshRequested += HandleRefreshRequested;
+
+        _initializing = true;
+        ExplorerState.InitializeFromUri(Navigation.Uri);
+        _initializing = false;
+
+        if (!_stateChangedDuringInit)
+        {
+            ApplyState(ExplorerState.Current);
+            await TriggerInitialSearchAsync();
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            Logger.LogInformation("Events first render. Results null: {ResultsNull}", Results is null);
+            await TriggerInitialSearchAsync();
+        }
+    }
+
+    private async Task TriggerInitialSearchAsync()
+    {
+        if (_initialSearchTriggered)
+        {
+            return;
+        }
+
+        _initialSearchTriggered = true;
+        Logger.LogInformation("Triggering initial search.");
+        await SearchAsync();
+    }
+
+    public void Dispose()
+    {
+        ExplorerState.StateChanged -= HandleStateChanged;
+        ExplorerState.RefreshRequested -= HandleRefreshRequested;
+    }
+
+    private async void HandleStateChanged(object? sender, EventArgs args)
+    {
+        await InvokeAsync(async () =>
+        {
+            if (_initializing)
+            {
+                _stateChangedDuringInit = true;
+            }
+
+            ApplyState(ExplorerState.Current);
+
+            if (_suppressNextSearch)
+            {
+                _suppressNextSearch = false;
+                StateHasChanged();
+                return;
+            }
+
+            await SearchAsync();
+        });
+    }
+
+    private async void HandleRefreshRequested(object? sender, EventArgs args)
+    {
+        await InvokeAsync(SearchAsync);
+    }
+
+    private void ApplyState(ExplorerQuery query)
+    {
+        _currentQuery = query.Normalize();
+        QueryText = _currentQuery.QueryText;
+        ActiveFilters = _currentQuery.Filters;
+        CurrentTimeRange = _currentQuery.Time;
+        ExplorerState.SetAutoRefresh(_currentQuery.Time.AutoRefreshInterval);
+    }
+
+    private Task OnQueryChanged(string value)
+    {
+        if (string.Equals(_currentQuery.QueryText, value, StringComparison.Ordinal))
+        {
+            return Task.CompletedTask;
+        }
+
+        QueryText = value ?? string.Empty;
+        ParseErrors = Array.Empty<string>();
+        _suppressNextSearch = true;
+
+        var next = _currentQuery with { QueryText = QueryText };
+        ExplorerState.UpdateFromUi(next, pushHistory: false);
+        return Task.CompletedTask;
+    }
+
+    private Task OnSearchAsync()
+    {
+        var parsed = QueryParser.Parse(QueryText);
+        if (parsed.Errors.Count > 0)
+        {
+            ParseErrors = parsed.Errors;
+            StateHasChanged();
+            return Task.CompletedTask;
+        }
+
+        ParseErrors = Array.Empty<string>();
+        var normalizedText = QueryParser.BuildQueryText(parsed);
+        QueryText = normalizedText;
+
+        var next = _currentQuery with
+        {
+            QueryText = normalizedText,
+            Filters = parsed.Filters.ToList(),
+            Page = 1
+        };
+
+        ExplorerState.UpdateFromUi(next, pushHistory: true);
+        return Task.CompletedTask;
+    }
+
+    private Task PreviousPageAsync()
+    {
+        if (!CanGoPrevious)
+        {
+            return Task.CompletedTask;
+        }
+
+        var next = _currentQuery with { Page = _currentQuery.Page - 1 };
+        ExplorerState.UpdateFromUi(next, pushHistory: true);
+        return Task.CompletedTask;
+    }
+
+    private Task NextPageAsync()
+    {
+        if (!CanGoNext)
+        {
+            return Task.CompletedTask;
+        }
+
+        var next = _currentQuery with { Page = _currentQuery.Page + 1 };
+        ExplorerState.UpdateFromUi(next, pushHistory: true);
+        return Task.CompletedTask;
+    }
+
+    private Task ApplySavedSearchAsync(Dictionary<string, string?> query)
+    {
+        var defaultEnv = GetDefaultEnv();
+        var next = ExplorerQuery.ApplyQueryParameters(query, DateTimeOffset.UtcNow, defaultEnv);
+        ExplorerState.UpdateFromUi(next, pushHistory: true);
+        return Task.CompletedTask;
+    }
+
+    private async Task SearchAsync()
+    {
+        Error = null;
+        IsLoading = true;
+        Logger.LogInformation("SearchAsync started. Query: {QueryText}", _currentQuery.QueryText);
+
+        try
+        {
+            var timeWindow = GetTimeWindow();
+            var query = BuildApiQueryDictionary(timeWindow.Start, timeWindow.End);
+            var requestUri = QueryHelpers.AddQueryString("/api/events", query.Where(kvp => kvp.Value is not null));
+            Logger.LogInformation("Events request: {RequestUri}", requestUri);
+            Results = await Http.GetFromJsonAsync<PagedResult<EventSummaryDto>>(requestUri);
+            Logger.LogInformation("Events response received. Items: {Count}", Results?.Items.Count ?? 0);
+        }
+        catch (Exception ex)
+        {
+            Error = $"Failed to load events: {ex.Message}";
+            Logger.LogError(ex, "Events search failed.");
+        }
+        finally
+        {
+            IsLoading = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private Dictionary<string, string?> BuildApiQueryDictionary(DateTimeOffset? from, DateTimeOffset? to)
+    {
+        var query = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["page"] = _currentQuery.Page.ToString(CultureInfo.InvariantCulture),
+            ["pageSize"] = _currentQuery.PageSize.ToString(CultureInfo.InvariantCulture)
+        };
+
+        if (from.HasValue)
+        {
+            query["from"] = from.Value.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
+        }
+
+        if (to.HasValue)
+        {
+            query["to"] = to.Value.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
+        }
+
+        var parsed = QueryParser.Parse(_currentQuery.QueryText);
+        var freeTextTokens = new List<string>(parsed.FreeText);
+
+        foreach (var filter in _currentQuery.Filters)
+        {
+            switch (filter.Field.ToLowerInvariant())
+            {
+                case "env":
+                    query["env"] = filter.Value;
+                    break;
+                case "service":
+                    query["service"] = filter.Value;
+                    break;
+                case "kind":
+                    query["kind"] = filter.Value;
+                    break;
+                case "principal":
+                    query["principal"] = filter.Value;
+                    break;
+                case "action":
+                    query["action"] = filter.Value;
+                    break;
+                case "object":
+                    query["object"] = filter.Value;
+                    break;
+                case "traceid":
+                    query["traceId"] = filter.Value;
+                    break;
+                case "text":
+                    freeTextTokens.Add(filter.Value);
+                    break;
+            }
+        }
+
+        if (freeTextTokens.Count > 0)
+        {
+            query["text"] = string.Join(' ', freeTextTokens);
+        }
+
+        return query;
+    }
+
+    private Dictionary<string, string?> BuildQueryDictionary()
+    {
+        var parameters = _currentQuery.ToQueryParameters();
+        var result = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var entry in parameters)
+        {
+            switch (entry.Value)
+            {
+                case null:
+                    result[entry.Key] = null;
+                    break;
+                case string[] values:
+                    result[entry.Key] = string.Join('|', values);
+                    break;
+                case IEnumerable<string> values:
+                    result[entry.Key] = string.Join('|', values);
+                    break;
+                default:
+                    result[entry.Key] = entry.Value.ToString();
+                    break;
+            }
+        }
+
+        return result;
+    }
+
+    private (DateTimeOffset? Start, DateTimeOffset? End) GetTimeWindow()
+    {
+        var now = DateTimeOffset.UtcNow;
+        return (_currentQuery.Time.EffectiveStart(now), _currentQuery.Time.EffectiveEnd(now));
+    }
+
+    private string GetDefaultEnv()
+    {
+        var envFilter = _currentQuery.Filters.FirstOrDefault(filter =>
+            filter.Field.Equals("env", StringComparison.OrdinalIgnoreCase));
+        return envFilter?.Value ?? string.Empty;
+    }
+
+    private async Task OpenDetailsAsync(Guid id)
+    {
+        SelectedEventId = id;
+        IsDrawerOpen = true;
+        await EnsureDetailsLoadedAsync(id);
+    }
+
+    private void CloseDrawer()
+    {
+        IsDrawerOpen = false;
+        SelectedEventId = null;
+    }
+
+    private async Task EnsureDetailsLoadedAsync(Guid id)
+    {
+        if (_detailsById.ContainsKey(id) || _detailsLoading.Contains(id))
+        {
+            return;
+        }
+
+        _detailsLoading.Add(id);
+        _detailsErrors.Remove(id);
+
+        try
+        {
+            var detail = await Http.GetFromJsonAsync<EventDetailDto>($"/api/events/{id}");
+            _detailsById[id] = detail;
+        }
+        catch (Exception ex)
+        {
+            _detailsErrors[id] = $"Failed to load details: {ex.Message}";
+        }
+        finally
+        {
+            _detailsLoading.Remove(id);
+        }
+    }
+
+    private async Task OnEventRowKeyDown(KeyboardEventArgs args, Guid id)
+    {
+        if (args.Key is "Enter" or " ")
+        {
+            await OpenDetailsAsync(id);
+        }
+    }
+
+    private Task OnPresetSelected(string value)
+    {
+        var preset = TimePresets.FirstOrDefault(p => p.Key == value);
+        if (preset is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        var time = new TimeRange
+        {
+            PresetKey = value,
+            RelativeWindow = preset.Range,
+            LiveTail = _currentQuery.Time.LiveTail,
+            AutoRefreshInterval = _currentQuery.Time.AutoRefreshInterval
+        }.Normalize();
+
+        var next = _currentQuery with { Time = time, Page = 1 };
+        ExplorerState.UpdateFromUi(next, pushHistory: true);
+        return Task.CompletedTask;
+    }
+
+    private Task OnAbsoluteChanged(TimeControls.AbsoluteRange range)
+    {
+        var time = new TimeRange
+        {
+            AbsoluteStart = range.Start,
+            AbsoluteEnd = range.End,
+            LiveTail = false,
+            AutoRefreshInterval = _currentQuery.Time.AutoRefreshInterval
+        }.Normalize();
+
+        var next = _currentQuery with { Time = time, Page = 1 };
+        ExplorerState.UpdateFromUi(next, pushHistory: true);
+        return Task.CompletedTask;
+    }
+
+    private Task OnAutoRefreshChanged(TimeSpan? interval)
+    {
+        var time = _currentQuery.Time with { AutoRefreshInterval = interval };
+        var next = _currentQuery with { Time = time };
+        ExplorerState.UpdateFromUi(next, pushHistory: false);
+        ExplorerState.SetAutoRefresh(interval);
+        return Task.CompletedTask;
+    }
+
+    private Task OnLiveTailChanged(bool value)
+    {
+        var time = _currentQuery.Time;
+        if (value && time.RelativeWindow is null && string.IsNullOrWhiteSpace(time.PresetKey))
+        {
+            var defaultPreset = TimePresets.FirstOrDefault(p => p.Key == "last-15m")
+                ?? TimePresets.FirstOrDefault();
+            if (defaultPreset is not null)
+            {
+                time = time with
+                {
+                    PresetKey = defaultPreset.Key,
+                    RelativeWindow = defaultPreset.Range
+                };
+            }
+        }
+
+        time = time with { LiveTail = value };
+        var next = _currentQuery with { Time = time.Normalize(), Page = 1 };
+        ExplorerState.UpdateFromUi(next, pushHistory: true);
+        return Task.CompletedTask;
+    }
+
+    private Task OnFilterRemovedAsync(ExplorerFilter filter)
+    {
+        var filters = _currentQuery.Filters.ToList();
+        var index = filters.FindIndex(existing =>
+            existing.Field.Equals(filter.Field, StringComparison.OrdinalIgnoreCase)
+            && existing.Value.Equals(filter.Value, StringComparison.Ordinal));
+
+        if (index < 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        filters.RemoveAt(index);
+        var parsed = QueryParser.Parse(QueryText);
+        var updated = new QueryParser.ParsedQuery(filters, parsed.FreeText, new List<string>(), new List<QueryParser.QueryToken>());
+        var queryText = QueryParser.BuildQueryText(updated);
+
+        var next = _currentQuery with { Filters = filters, QueryText = queryText, Page = 1 };
+        ExplorerState.UpdateFromUi(next, pushHistory: true);
+        return Task.CompletedTask;
+    }
+
+    private Task FocusBucketAsync(HistogramBucket bucket)
+    {
+        var time = new TimeRange
+        {
+            AbsoluteStart = bucket.Start,
+            AbsoluteEnd = bucket.End,
+            LiveTail = false,
+            AutoRefreshInterval = _currentQuery.Time.AutoRefreshInterval
+        }.Normalize();
+
+        var next = _currentQuery with { Time = time, Page = 1 };
+        ExplorerState.UpdateFromUi(next, pushHistory: true);
+        return Task.CompletedTask;
+    }
+
+    private IReadOnlyList<string> GetFacetValues(Func<EventSummaryDto, string> selector)
+    {
+        if (Results?.Items is null || Results.Items.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        return Results.Items
+            .Select(selector)
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(value => value)
+            .ToList();
+    }
+
+    private IReadOnlyList<FacetItem> GetFacetCounts(Func<EventSummaryDto, string> selector)
+    {
+        if (Results?.Items is null || Results.Items.Count == 0)
+        {
+            return Array.Empty<FacetItem>();
+        }
+
+        return Results.Items
+            .Select(item => selector(item))
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .GroupBy(value => value, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(group => group.Count())
+            .ThenBy(group => group.Key)
+            .Select(group => new FacetItem(group.Key, group.Count()))
+            .ToList();
+    }
+
+    private Task ApplyFacet(string facet, string value)
+        => AddFilterAsync(facet, value);
+
+    private Task ApplyServiceFacet(string value)
+        => ApplyFacet("service", value);
+
+    private Task ApplyEnvFacet(string value)
+        => ApplyFacet("env", value);
+
+    private Task ApplyKindFacet(string value)
+        => ApplyFacet("kind", value);
+
+    private Task AddFilterAsync(string field, string value)
+    {
+        var filters = _currentQuery.Filters.ToList();
+        if (filters.Any(filter =>
+            filter.Field.Equals(field, StringComparison.OrdinalIgnoreCase)
+            && filter.Value.Equals(value, StringComparison.Ordinal)))
+        {
+            return Task.CompletedTask;
+        }
+
+        filters.Add(new ExplorerFilter(field, value, value.Any(char.IsWhiteSpace), "facet"));
+
+        var parsed = QueryParser.Parse(QueryText);
+        var updated = new QueryParser.ParsedQuery(filters, parsed.FreeText, new List<string>(), new List<QueryParser.QueryToken>());
+        var queryText = QueryParser.BuildQueryText(updated);
+
+        var next = _currentQuery with { Filters = filters, QueryText = queryText, Page = 1 };
+        ExplorerState.UpdateFromUi(next, pushHistory: true);
+        return Task.CompletedTask;
+    }
+
+    private IReadOnlyList<HistogramBucket> BuildHistogram()
+    {
+        if (Results?.Items is null || Results.Items.Count == 0)
+        {
+            return Array.Empty<HistogramBucket>();
+        }
+
+        var window = GetTimeWindow();
+        if (!window.Start.HasValue || !window.End.HasValue)
+        {
+            return Array.Empty<HistogramBucket>();
+        }
+
+        var start = window.Start.Value;
+        var end = window.End.Value;
+        if (end <= start)
+        {
+            return Array.Empty<HistogramBucket>();
+        }
+
+        const int bucketCount = 24;
+        var totalSeconds = (end - start).TotalSeconds;
+        var bucketSeconds = totalSeconds / bucketCount;
+        var maxCount = 0;
+        var buckets = new List<HistogramBucket>(bucketCount);
+
+        for (var i = 0; i < bucketCount; i++)
+        {
+            var bucketStart = start.AddSeconds(bucketSeconds * i);
+            var bucketEnd = start.AddSeconds(bucketSeconds * (i + 1));
+            var count = Results.Items.Count(item => item.Timestamp >= bucketStart && item.Timestamp < bucketEnd);
+            maxCount = Math.Max(maxCount, count);
+            buckets.Add(new HistogramBucket(bucketStart, bucketEnd, count));
+        }
+
+        foreach (var bucket in buckets)
+        {
+            bucket.Percent = maxCount == 0 ? "0%" : $"{Math.Max(8, (bucket.Count / (double)maxCount) * 100):0.#}%";
+            bucket.Label = $"{bucket.Start:MM-dd HH:mm} → {bucket.End:MM-dd HH:mm} ({bucket.Count})";
+        }
+
+        return buckets;
+    }
+
+    private bool IsDrawerOpen
+    {
+        get => SelectedEventId.HasValue && _isDrawerOpen;
+        set => _isDrawerOpen = value;
+    }
+
+    private bool _isDrawerOpen;
+
+    private sealed record FacetItem(string Value, int Count);
+
+    private sealed class HistogramBucket
+    {
+        public HistogramBucket(DateTimeOffset start, DateTimeOffset end, int count)
+        {
+            Start = start;
+            End = end;
+            Count = count;
+        }
+
+        public DateTimeOffset Start { get; }
+        public DateTimeOffset End { get; }
+        public int Count { get; }
+        public string Percent { get; set; } = "0%";
+        public string Label { get; set; } = string.Empty;
+    }
+
+    private static string NormalizeLevel(string? level)
+    {
+        if (string.IsNullOrWhiteSpace(level))
+        {
+            return "info";
+        }
+
+        return level.Trim().ToLowerInvariant();
+    }
+
+    private static string FormatTimestamp(DateTimeOffset value)
+        => value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+
+    private string GetTimeRangeLabel()
+    {
+        if (CurrentTimeRange.IsAbsolute)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var start = CurrentTimeRange.EffectiveStart(now);
+            var end = CurrentTimeRange.EffectiveEnd(now);
+            return FormatAbsoluteWindow(start, end);
+        }
+
+        var preset = TimePresets.FirstOrDefault(item =>
+            string.Equals(item.Key, CurrentTimeRange.PresetKey, StringComparison.OrdinalIgnoreCase));
+        var baseLabel = preset?.Label
+            ?? (CurrentTimeRange.RelativeWindow.HasValue
+                ? FormatRelativeWindow(CurrentTimeRange.RelativeWindow.Value)
+                : "All time");
+
+        return CurrentTimeRange.LiveTail ? $"Live • {baseLabel}" : baseLabel;
+    }
+
+    private static string FormatAbsoluteWindow(DateTimeOffset? start, DateTimeOffset? end)
+    {
+        if (start.HasValue && end.HasValue)
+        {
+            return $"{FormatTimeValue(start.Value)} → {FormatTimeValue(end.Value)}";
+        }
+
+        if (start.HasValue)
+        {
+            return $"Since {FormatTimeValue(start.Value)}";
+        }
+
+        if (end.HasValue)
+        {
+            return $"Until {FormatTimeValue(end.Value)}";
+        }
+
+        return "All time";
+    }
+
+    private static string FormatTimeValue(DateTimeOffset value)
+        => value.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+    private static string FormatRelativeWindow(TimeSpan window)
+    {
+        if (window.TotalDays >= 1)
+        {
+            return $"Last {Math.Round(window.TotalDays):0}d";
+        }
+
+        if (window.TotalHours >= 1)
+        {
+            return $"Last {Math.Round(window.TotalHours):0}h";
+        }
+
+        if (window.TotalMinutes >= 1)
+        {
+            return $"Last {Math.Round(window.TotalMinutes):0}m";
+        }
+
+        return $"Last {Math.Max(1, Math.Round(window.TotalSeconds)):0}s";
+    }
+}

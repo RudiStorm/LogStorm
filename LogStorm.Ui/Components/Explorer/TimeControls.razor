@@ -1,0 +1,158 @@
+@namespace LogAuditExplorer.App.UI.Components.Explorer
+@using LogAuditExplorer.App.UI.Models
+
+<MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Class="time-controls">
+    <MudSelect T="string" Label="Time" Value="SelectedPresetKey" ValueChanged="OnPresetSelectedInternal" Variant="Variant.Outlined" Margin="Margin.Dense" Class="time-select">
+        @foreach (var preset in Presets)
+        {
+            <MudSelectItem T="string" Value="@preset.Key">@preset.Label</MudSelectItem>
+        }
+    </MudSelect>
+
+    <MudDateRangePicker Label="Absolute range" DateRange="_dateRange" DateRangeChanged="OnDateRangeChanged" Variant="Variant.Outlined" Margin="Margin.Dense" Class="date-range" />
+
+    <MudTimePicker Label="From" Time="_startTime" TimeChanged="OnStartTimeChanged" Variant="Variant.Outlined" Margin="Margin.Dense" Class="time-picker" />
+    <MudTimePicker Label="To" Time="_endTime" TimeChanged="OnEndTimeChanged" Variant="Variant.Outlined" Margin="Margin.Dense" Class="time-picker" />
+
+    <MudSelect T="string" Label="Auto refresh" Value="SelectedRefresh" ValueChanged="OnAutoRefreshSelected" Variant="Variant.Outlined" Margin="Margin.Dense" Class="refresh-select">
+        @foreach (var option in RefreshOptions)
+        {
+            <MudSelectItem T="string" Value="@option.Label">@option.Label</MudSelectItem>
+        }
+    </MudSelect>
+
+    <MudSwitch T="bool" Value="TimeRange.LiveTail" ValueChanged="OnLiveTailChangedInternal" Color="Color.Primary" Class="live-toggle" Label="Live" />
+</MudStack>
+
+@code {
+    [Parameter]
+    public TimeRange TimeRange { get; set; } = new();
+
+    [Parameter]
+    public IReadOnlyList<TimePreset> Presets { get; set; } = Array.Empty<TimePreset>();
+
+    [Parameter]
+    public EventCallback<string> OnPresetSelected { get; set; }
+
+    [Parameter]
+    public EventCallback<AbsoluteRange> OnAbsoluteChanged { get; set; }
+
+    [Parameter]
+    public EventCallback<TimeSpan?> OnAutoRefreshChanged { get; set; }
+
+    [Parameter]
+    public EventCallback<bool> OnLiveTailChanged { get; set; }
+
+    private DateRange _dateRange = new();
+    private TimeSpan? _startTime;
+    private TimeSpan? _endTime;
+    private string? SelectedPresetKey;
+    private string SelectedRefresh = "Off";
+
+    private static readonly IReadOnlyList<RefreshOption> RefreshOptions = new List<RefreshOption>
+    {
+        new("Off", null),
+        new("5s", TimeSpan.FromSeconds(5)),
+        new("30s", TimeSpan.FromSeconds(30)),
+        new("1m", TimeSpan.FromMinutes(1))
+    };
+
+    protected override void OnParametersSet()
+    {
+        SelectedPresetKey = !string.IsNullOrWhiteSpace(TimeRange.PresetKey)
+            ? TimeRange.PresetKey
+            : (TimeRange.RelativeWindow.HasValue ? TimeRange.GetPresetKey(TimeRange.RelativeWindow.Value) : null);
+
+        SelectedRefresh = RefreshOptions.FirstOrDefault(option => option.Interval == TimeRange.AutoRefreshInterval)?.Label ?? "Off";
+
+        if (TimeRange.IsAbsolute && (TimeRange.AbsoluteStart.HasValue || TimeRange.AbsoluteEnd.HasValue))
+        {
+            var start = TimeRange.AbsoluteStart?.ToLocalTime().DateTime;
+            var end = TimeRange.AbsoluteEnd?.ToLocalTime().DateTime;
+            _dateRange = new DateRange(start, end);
+            _startTime = start?.TimeOfDay;
+            _endTime = end?.TimeOfDay;
+        }
+        else
+        {
+            _dateRange = new DateRange();
+            _startTime = null;
+            _endTime = null;
+        }
+    }
+
+    private Task OnPresetSelectedInternal(string value)
+        => OnPresetSelected.InvokeAsync(value);
+
+    private Task OnDateRangeChanged(DateRange range)
+    {
+        _dateRange = range;
+        return EmitAbsoluteChange();
+    }
+
+    private Task OnStartTimeChanged(TimeSpan? value)
+    {
+        _startTime = value;
+        return EmitAbsoluteChange();
+    }
+
+    private Task OnEndTimeChanged(TimeSpan? value)
+    {
+        _endTime = value;
+        return EmitAbsoluteChange();
+    }
+
+    private async Task EmitAbsoluteChange()
+    {
+        if (!_dateRange.Start.HasValue && !_dateRange.End.HasValue)
+        {
+            await OnAbsoluteChanged.InvokeAsync(new AbsoluteRange(null, null));
+            return;
+        }
+
+        var startDate = _dateRange.Start?.Date;
+        var endDate = _dateRange.End?.Date ?? startDate;
+        var startTime = _startTime ?? TimeSpan.Zero;
+        var endTime = _endTime ?? new TimeSpan(23, 59, 0);
+
+        var start = startDate.HasValue ? new DateTimeOffset(DateTime.SpecifyKind(startDate.Value.Add(startTime), DateTimeKind.Local)) : (DateTimeOffset?)null;
+        var end = endDate.HasValue ? new DateTimeOffset(DateTime.SpecifyKind(endDate.Value.Add(endTime), DateTimeKind.Local)) : (DateTimeOffset?)null;
+
+        await OnAbsoluteChanged.InvokeAsync(new AbsoluteRange(start, end));
+    }
+
+    private Task OnAutoRefreshSelected(string value)
+    {
+        SelectedRefresh = value;
+        var interval = RefreshOptions.FirstOrDefault(option => option.Label == value)?.Interval;
+        return OnAutoRefreshChanged.InvokeAsync(interval);
+    }
+
+    private async Task OnLiveTailChangedInternal(bool value)
+    {
+        await OnLiveTailChanged.InvokeAsync(value);
+
+        if (!value)
+        {
+            return;
+        }
+
+        if (TimeRange.RelativeWindow.HasValue || !string.IsNullOrWhiteSpace(TimeRange.PresetKey))
+        {
+            return;
+        }
+
+        var defaultPreset = Presets.FirstOrDefault(preset => preset.Key == "last-15m")
+            ?? Presets.FirstOrDefault();
+        if (defaultPreset is not null)
+        {
+            await OnPresetSelected.InvokeAsync(defaultPreset.Key);
+        }
+    }
+
+    public sealed record TimePreset(string Key, string Label, TimeSpan Range);
+
+    public sealed record AbsoluteRange(DateTimeOffset? Start, DateTimeOffset? End);
+
+    private sealed record RefreshOption(string Label, TimeSpan? Interval);
+}

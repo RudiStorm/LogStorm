@@ -1,0 +1,146 @@
+@namespace LogAuditExplorer.App.UI.Components
+@using LogAuditExplorer.App.UI.Models
+@using LogAuditExplorer.App.UI.Services
+@inject BrowserStorageService BrowserStorage
+
+<section class="saved-searches">
+    <h4>Saved Searches</h4>
+
+    <div class="saved-searches__save">
+        <MudTextField @bind-Value="_newSearchName"
+                      Placeholder="Search name"
+                      Variant="Variant.Outlined"
+                      Margin="Margin.Dense"
+                      Class="saved-searches__input" />
+        <MudButton Variant="Variant.Outlined"
+                   Size="Size.Small"
+                   Class="saved-searches__button"
+                   OnClick="SaveCurrentAsync"
+                   Disabled="@_isSaving">Save current</MudButton>
+    </div>
+
+    @if (_savedSearches.Count == 0)
+    {
+        <p>No saved searches yet.</p>
+    }
+    else
+    {
+        <ul>
+            @foreach (var saved in _savedSearches)
+            {
+                <li>
+                    <strong>@saved.Name</strong>
+                    <span class="saved-searches__timestamp">@saved.SavedAt.ToLocalTime().ToString("g")</span>
+                    <button type="button" @onclick="() => ApplyAsync(saved)">Apply</button>
+                    <button type="button" @onclick="() => DeleteAsync(saved)">Remove</button>
+                </li>
+            }
+        </ul>
+    }
+</section>
+
+@code {
+    private const string StorageKey = "saved-searches";
+
+    private readonly List<SavedSearch> _savedSearches = new();
+    private string? _newSearchName;
+    private bool _isSaving;
+
+    [Parameter]
+    public Dictionary<string, string?> CurrentQuery { get; set; } = new();
+
+    [Parameter]
+    public EventCallback<Dictionary<string, string?>> OnApply { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadSavedSearchesAsync();
+    }
+
+    private async Task LoadSavedSearchesAsync()
+    {
+        try
+        {
+            var stored = await BrowserStorage.GetAsync<List<SavedSearch>>(StorageKey);
+            if (stored is not null)
+            {
+                _savedSearches.Clear();
+                _savedSearches.AddRange(stored.OrderByDescending(search => search.SavedAt));
+            }
+        }
+        catch
+        {
+            _savedSearches.Clear();
+        }
+    }
+
+    private async Task SaveCurrentAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_newSearchName))
+        {
+            return;
+        }
+
+        _isSaving = true;
+
+        try
+        {
+            var name = _newSearchName.Trim();
+            var queryCopy = new Dictionary<string, string?>(CurrentQuery ?? new Dictionary<string, string?>());
+            var existingIndex = _savedSearches.FindIndex(search =>
+                string.Equals(search.Name, name, StringComparison.OrdinalIgnoreCase));
+
+            var entry = new SavedSearch
+            {
+                Name = name,
+                Query = queryCopy,
+                SavedAt = DateTimeOffset.UtcNow
+            };
+
+            if (existingIndex >= 0)
+            {
+                _savedSearches[existingIndex] = entry;
+            }
+            else
+            {
+                _savedSearches.Add(entry);
+            }
+
+            await PersistAsync();
+            _newSearchName = string.Empty;
+        }
+        finally
+        {
+            _isSaving = false;
+        }
+    }
+
+    private async Task ApplyAsync(SavedSearch savedSearch)
+    {
+        if (!OnApply.HasDelegate)
+        {
+            return;
+        }
+
+        var queryCopy = new Dictionary<string, string?>(savedSearch.Query);
+        await OnApply.InvokeAsync(queryCopy);
+    }
+
+    private async Task DeleteAsync(SavedSearch savedSearch)
+    {
+        _savedSearches.Remove(savedSearch);
+        await PersistAsync();
+    }
+
+    private async Task PersistAsync()
+    {
+        var ordered = _savedSearches
+            .OrderByDescending(search => search.SavedAt)
+            .ToList();
+
+        _savedSearches.Clear();
+        _savedSearches.AddRange(ordered);
+
+        await BrowserStorage.SetAsync(StorageKey, _savedSearches);
+    }
+}

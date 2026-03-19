@@ -1,0 +1,242 @@
+@page "/events/{Id:guid}"
+@using System.Net.Http.Json
+@using LogAuditExplorer.App.UI.Models
+@using Microsoft.AspNetCore.Components
+@using Microsoft.JSInterop
+@inject IJSRuntime Js
+@inject HttpClient Http
+
+<MudContainer MaxWidth="MaxWidth.False" Class="page-container">
+    <div class="page-header">
+        <MudText Typo="Typo.h5" Class="page-title">Event Details</MudText>
+    </div>
+    <div class="toast @(ShowToast ? "show" : string.Empty)">@ToastMessage</div>
+
+    @if (IsLoading)
+    {
+        <MudText Class="status-text">Loading event...</MudText>
+    }
+    else if (!string.IsNullOrWhiteSpace(Error))
+    {
+        <MudText Class="status-text">@Error</MudText>
+    }
+    else if (Event is null)
+    {
+        <MudText Class="status-text">Event not found.</MudText>
+    }
+    else
+    {
+        <MudPaper Class="panel detail-panel detail-summary">
+            <div class="detail-summary-header">
+                <MudText Typo="Typo.subtitle2" Class="panel-title detail-summary-title">Summary</MudText>
+            </div>
+            <MudGrid Spacing="2" Class="detail-grid detail-summary-grid">
+                <MudItem xs="12" sm="6" md="4">
+                    <div class="detail-field">
+                        <MudText Typo="Typo.caption" Class="detail-label">Event Id</MudText>
+                        <MudText Typo="Typo.body1" Class="detail-value detail-value--mono">@Id</MudText>
+                        <div class="detail-field-actions">
+                            <MudButton Variant="Variant.Text" Size="Size.Small" Class="copy-button detail-action-button" OnClick="() => CopyTextAsync(Id.ToString())">Copy</MudButton>
+                        </div>
+                    </div>
+                </MudItem>
+                <MudItem xs="12" sm="6" md="4">
+                    <div class="detail-field">
+                        <MudText Typo="Typo.caption" Class="detail-label">Timestamp</MudText>
+                        <MudText Typo="Typo.body1" Class="detail-value detail-value--mono">@FormatTimestamp(Event.Timestamp)</MudText>
+                    </div>
+                </MudItem>
+                <MudItem xs="12" sm="6" md="4">
+                    <div class="detail-field">
+                        <MudText Typo="Typo.caption" Class="detail-label">Kind</MudText>
+                        <MudText Typo="Typo.body1" Class="detail-value">@Event.Kind</MudText>
+                    </div>
+                </MudItem>
+                <MudItem xs="12" sm="6" md="4">
+                    <div class="detail-field">
+                        <MudText Typo="Typo.caption" Class="detail-label">Level</MudText>
+                        <MudText Typo="Typo.body1" Class="detail-value">
+                            <span class="level-pill level-@NormalizeLevel(Event.Level)">@((string.IsNullOrWhiteSpace(Event.Level)) ? "info" : Event.Level)</span>
+                        </MudText>
+                    </div>
+                </MudItem>
+                <MudItem xs="12" sm="6" md="4">
+                    <div class="detail-field">
+                        <MudText Typo="Typo.caption" Class="detail-label">Env</MudText>
+                        <MudText Typo="Typo.body1" Class="detail-value">@Event.Env</MudText>
+                    </div>
+                </MudItem>
+                <MudItem xs="12" sm="6" md="4">
+                    <div class="detail-field">
+                        <MudText Typo="Typo.caption" Class="detail-label">Service</MudText>
+                        <MudText Typo="Typo.body1" Class="detail-value">@Event.Service</MudText>
+                    </div>
+                </MudItem>
+                <MudItem xs="12" sm="6" md="4">
+                    <div class="detail-field">
+                        <MudText Typo="Typo.caption" Class="detail-label">TraceId</MudText>
+                        <MudText Typo="Typo.body1" Class="detail-value detail-value--mono">@RenderTraceLink()</MudText>
+                        <div class="detail-field-actions">
+                            <MudButton Variant="Variant.Text" Size="Size.Small" Class="copy-button detail-action-button" OnClick="() => CopyTextAsync(Event.TraceId)" Disabled="@string.IsNullOrWhiteSpace(Event.TraceId)">Copy</MudButton>
+                        </div>
+                    </div>
+                </MudItem>
+                <MudItem xs="12" sm="6" md="4">
+                    <div class="detail-field">
+                        <MudText Typo="Typo.caption" Class="detail-label">SpanId</MudText>
+                        <MudText Typo="Typo.body1" Class="detail-value detail-value--mono">@Event.SpanId</MudText>
+                    </div>
+                </MudItem>
+            </MudGrid>
+        </MudPaper>
+
+        <MudPaper Class="panel detail-block">
+            <div class="detail-block-header">
+                <MudText Typo="Typo.subtitle2" Class="detail-block-title">Message</MudText>
+                <div class="detail-actions">
+                    <MudButton Variant="Variant.Text" Size="Size.Small" Class="copy-button detail-action-button" OnClick="() => CopyTextAsync(Event.Message)">Copy</MudButton>
+                </div>
+            </div>
+            <MudText Typo="Typo.body2" Class="detail-block-body detail-block-body--code">@Event.Message</MudText>
+        </MudPaper>
+
+        <MudPaper Class="panel detail-block">
+            <div class="detail-block-header">
+                <MudText Typo="Typo.subtitle2" Class="detail-block-title">Props</MudText>
+                <div class="detail-actions">
+                    <MudButton Variant="Variant.Text" Size="Size.Small" Class="copy-button detail-action-button" OnClick="() => CopyTextAsync(Event.PropsJson)">Copy</MudButton>
+                </div>
+            </div>
+            <pre class="props-json">@Event.PropsJson</pre>
+        </MudPaper>
+
+        <MudText Typo="Typo.body2" Class="back-link">
+            @if (!string.IsNullOrWhiteSpace(TraceId))
+            {
+                <a href="/traces/@Uri.EscapeDataString(TraceId)">Back to trace</a>
+            }
+            else
+            {
+                <a href="/events">Back to search</a>
+            }
+        </MudText>
+    }
+</MudContainer>
+
+@code {
+    [Parameter]
+    public Guid Id { get; set; }
+
+    [Parameter]
+    [SupplyParameterFromQuery(Name = "traceId")]
+    public string? TraceId { get; set; }
+
+    private bool IsLoading;
+    private string? Error;
+    private EventDetailDto? Event;
+    private bool ShowToast;
+    private string ToastMessage = "Copied";
+    private CancellationTokenSource? _toastCts;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        IsLoading = true;
+        Error = null;
+
+        try
+        {
+            Event = await Http.GetFromJsonAsync<EventDetailDto>($"/api/events/{Id}");
+        }
+        catch (HttpRequestException ex)
+        {
+            Error = $"Failed to load event: {ex.Message}";
+        }
+        catch (Exception)
+        {
+            Error = "Failed to load event due to an unexpected error.";
+        }
+        finally
+        {
+            IsLoading = false;
+        }
+    }
+
+    private RenderFragment RenderTraceLink() => builder =>
+    {
+        if (string.IsNullOrWhiteSpace(Event?.TraceId))
+        {
+            builder.AddContent(0, "(none)");
+            return;
+        }
+
+        var link = $"/traces/{Uri.EscapeDataString(Event.TraceId!)}";
+        builder.OpenElement(1, "a");
+        builder.AddAttribute(2, "href", link);
+        builder.AddContent(3, Event.TraceId);
+        builder.CloseElement();
+    };
+
+    private async Task CopyTextAsync(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return;
+        }
+
+        try
+        {
+            await Js.InvokeVoidAsync("clipboard.copyText", text);
+            ToastMessage = "Copied";
+        }
+        catch (JSException ex)
+        {
+            Error = $"Failed to copy: {ex.Message}";
+            ToastMessage = "Copy failed";
+        }
+        catch (Exception ex)
+        {
+            Error = $"Failed to copy: {ex.Message}";
+            ToastMessage = "Copy failed";
+        }
+
+        await ShowCopiedToastAsync();
+    }
+
+    private async Task ShowCopiedToastAsync()
+    {
+        _toastCts?.Cancel();
+        _toastCts = new CancellationTokenSource();
+        var token = _toastCts.Token;
+
+        ShowToast = true;
+        await InvokeAsync(StateHasChanged);
+
+        try
+        {
+            await Task.Delay(2000, token);
+        }
+        catch (TaskCanceledException)
+        {
+            return;
+        }
+
+        if (!token.IsCancellationRequested)
+        {
+            ShowToast = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private static string NormalizeLevel(string? level)
+    {
+        if (string.IsNullOrWhiteSpace(level))
+        {
+            return "info";
+        }
+
+        return level.Trim().ToLowerInvariant();
+    }
+
+    private static string FormatTimestamp(DateTimeOffset value)
+        => value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+}

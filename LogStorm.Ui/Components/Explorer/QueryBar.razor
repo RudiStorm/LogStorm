@@ -1,0 +1,53 @@
+@namespace LogAuditExplorer.App.UI.Components.Explorer
+
+<div class="query-bar">
+    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
+        <MudTextField T="string"
+                      Value="QueryText"
+                      ValueChanged="OnQueryChangedInternal"
+                      Placeholder="service:api level:error \"checkout failed\""
+                      Variant="Variant.Outlined"
+                      Margin="Margin.Dense"
+                      Immediate="true"
+                      DebounceInterval="300"
+                      Class="query-input"
+                      OnKeyDown="HandleKeyDown" />
+        <MudButton Variant="Variant.Filled"
+                   Color="Color.Primary"
+                   Size="Size.Small"
+                   Class="primary-button"
+                   OnClick="OnSearchInternal">
+            Search
+        </MudButton>
+    </MudStack>
+
+    @if (ParseErrors.Count > 0)
+    {
+        <MudText Typo="Typo.caption" Color="Color.Error" Class="query-errors">
+            @string.Join(" ", ParseErrors)
+        </MudText>
+    }
+</div>
+
+@code {
+    [Parameter]
+    public string QueryText { get; set; } = string.Empty;
+
+    [Parameter]
+    public IReadOnlyList<string> ParseErrors { get; set; } = Array.Empty<string>();
+
+    [Parameter]
+    public EventCallback<string> OnQueryChanged { get; set; }
+
+    [Parameter]
+    public EventCallback OnSearch { get; set; }
+
+    private Task OnQueryChangedInternal(string value)
+        => OnQueryChanged.InvokeAsync(value);
+
+    private Task OnSearchInternal()
+        => OnSearch.InvokeAsync();
+
+    private Task HandleKeyDown(KeyboardEventArgs args)
+        => args.Key is "Enter" ? OnSearchInternal() : Task.CompletedTask;
+}

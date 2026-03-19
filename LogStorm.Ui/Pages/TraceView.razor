@@ -1,0 +1,527 @@
+@page "/traces/{TraceId}"
+@using System.Linq
+@using System.Net
+@using System.Net.Http.Json
+@using LogAuditExplorer.App.UI.Models
+@using Microsoft.AspNetCore.WebUtilities
+@inject HttpClient Http
+
+<MudContainer MaxWidth="MaxWidth.False" Class="page-container">
+    <div class="page-header">
+        <MudText Typo="Typo.h5" Class="page-title">Trace</MudText>
+        <MudText Typo="Typo.body2" Class="detail-value--mono">@TraceId</MudText>
+    </div>
+
+    @if (IsLoading)
+    {
+        <MudText Class="status-text">Loading trace...</MudText>
+    }
+    else if (!string.IsNullOrWhiteSpace(Error))
+    {
+        <MudText Class="status-text">@Error</MudText>
+    }
+    else if (Trace is null)
+    {
+        <MudText Class="status-text">No trace data available.</MudText>
+    }
+    else
+    {
+        <MudPaper Class="panel detail-panel detail-summary trace-summary">
+            <div class="detail-summary-header">
+                <MudText Typo="Typo.subtitle2" Class="panel-title detail-summary-title">Trace summary</MudText>
+            </div>
+            <MudGrid Spacing="2" Class="detail-grid detail-summary-grid trace-summary-grid">
+                <MudItem xs="12" sm="6" md="4">
+                    <div class="detail-field">
+                        <MudText Typo="Typo.caption" Class="detail-label">Start</MudText>
+                        <MudText Typo="Typo.body1" Class="detail-value detail-value--mono">@RenderTimestamp(GetTraceStart())</MudText>
+                    </div>
+                </MudItem>
+                <MudItem xs="12" sm="6" md="4">
+                    <div class="detail-field">
+                        <MudText Typo="Typo.caption" Class="detail-label">End</MudText>
+                        <MudText Typo="Typo.body1" Class="detail-value detail-value--mono">@RenderTimestamp(GetTraceEnd())</MudText>
+                    </div>
+                </MudItem>
+                <MudItem xs="12" sm="6" md="4">
+                    <div class="detail-field">
+                        <MudText Typo="Typo.caption" Class="detail-label">Duration</MudText>
+                        <MudText Typo="Typo.body1" Class="detail-value">@RenderDuration()</MudText>
+                    </div>
+                </MudItem>
+                <MudItem xs="12" sm="6" md="4">
+                    <div class="detail-field">
+                        <MudText Typo="Typo.caption" Class="detail-label">Total events</MudText>
+                        <MudText Typo="Typo.body1" Class="detail-value">@Trace.TotalCount.ToString("N0")</MudText>
+                    </div>
+                </MudItem>
+                <MudItem xs="12" sm="6" md="4">
+                    <div class="detail-field">
+                        <MudText Typo="Typo.caption" Class="detail-label">Spans</MudText>
+                        <MudText Typo="Typo.body1" Class="detail-value">@BuildSpanCount()</MudText>
+                    </div>
+                </MudItem>
+                <MudItem xs="12" md="12">
+                    <div class="detail-field">
+                        <MudText Typo="Typo.caption" Class="detail-label">Services</MudText>
+                        <div class="trace-badge-list">
+                            @foreach (var service in BuildServiceList())
+                            {
+                                <span class="trace-badge">@service</span>
+                            }
+                        </div>
+                        <MudText Typo="Typo.caption" Class="trace-summary-note">Loaded @Trace.Items.Count.ToString("N0") of @Trace.TotalCount.ToString("N0") events</MudText>
+                    </div>
+                </MudItem>
+                <MudItem xs="12" md="12">
+                    <div class="detail-field">
+                        <MudText Typo="Typo.caption" Class="detail-label">Kind mix</MudText>
+                        <div class="trace-badge-list">
+                            @foreach (var kind in BuildKindMix())
+                            {
+                                <span class="trace-badge trace-badge--kind">@kind.Label</span>
+                            }
+                        </div>
+                        <MudText Typo="Typo.caption" Class="trace-summary-note">Loaded @Trace.Items.Count.ToString("N0") of @Trace.TotalCount.ToString("N0") events</MudText>
+                    </div>
+                </MudItem>
+            </MudGrid>
+        </MudPaper>
+
+        @if (Trace?.Items is not null && Trace.Items.Count > 0)
+        {
+            var filteredItems = BuildFilteredItems();
+            var serviceOptions = BuildServiceOptions();
+            var kindOptions = BuildKindOptions();
+            var spanOptions = BuildSpanOptions();
+
+            <MudPaper Class="panel trace-timeline">
+                <MudText Typo="Typo.subtitle2" Class="panel-title">Timeline</MudText>
+                <div class="trace-filter-bar">
+                    <MudSelect T="string" @bind-Value="_serviceFilter" Label="Service" Dense="true" Class="trace-filter-input">
+                        @foreach (var service in serviceOptions)
+                        {
+                            <MudSelectItem Value="@service">@service</MudSelectItem>
+                        }
+                    </MudSelect>
+                    <MudSelect T="string" @bind-Value="_kindFilter" Label="Kind" Dense="true" Class="trace-filter-input">
+                        @foreach (var kind in kindOptions)
+                        {
+                            <MudSelectItem Value="@kind">@kind</MudSelectItem>
+                        }
+                    </MudSelect>
+                    <MudSelect T="string" @bind-Value="_spanFilter" Label="Span" Dense="true" Class="trace-filter-input">
+                        @foreach (var span in spanOptions)
+                        {
+                            <MudSelectItem Value="@span">@span</MudSelectItem>
+                        }
+                    </MudSelect>
+                    <MudTextField T="string" @bind-Value="_textFilter" Label="Search" Margin="Margin.Dense" Placeholder="Message, service, kind, span" Class="trace-filter-input trace-filter-search" />
+                    <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="ClearFilters">Clear</MudButton>
+                    <MudText Typo="Typo.caption" Class="trace-filter-status">Showing @filteredItems.Count of @Trace.Items.Count loaded</MudText>
+                </div>
+
+                <div class="timeline-table">
+                    <div class="timeline-row timeline-header">
+                        <div class="timeline-cell timeline-offset">Offset</div>
+                        <div class="timeline-cell timeline-timestamp">Timestamp</div>
+                        <div class="timeline-cell timeline-service">Service</div>
+                        <div class="timeline-cell timeline-kind">Kind</div>
+                        <div class="timeline-cell timeline-message">Message</div>
+                        <div class="timeline-cell timeline-span">Span</div>
+                    </div>
+                    @foreach (var item in filteredItems)
+                    {
+                        <div class="timeline-row">
+                            <div class="timeline-cell timeline-offset">@RenderOffset(item.Timestamp)</div>
+                            <div class="timeline-cell timeline-timestamp">@FormatTimestamp(item.Timestamp)</div>
+                            <div class="timeline-cell timeline-service">@item.Service</div>
+                            <div class="timeline-cell timeline-kind">@item.Kind</div>
+                            <div class="timeline-cell timeline-message" title="@item.Message">@item.Message</div>
+                            <div class="timeline-cell timeline-span">
+                                <span>@RenderSpanId(item.SpanId)</span>
+                                <a class="timeline-link" href="/events/@item.Id?traceId=@Uri.EscapeDataString(TraceId)" title="Open event details">Details</a>
+                            </div>
+                        </div>
+                    }
+                </div>
+            </MudPaper>
+
+            @if (Trace.TotalCount > Trace.Items.Count)
+            {
+                <MudPaper Class="panel trace-load-more">
+                    <MudText Typo="Typo.caption" Class="trace-load-more-count">Loaded @Trace.Items.Count.ToString("N0") of @Trace.TotalCount.ToString("N0") events</MudText>
+                    <div class="trace-load-more-actions">
+                        @if (!string.IsNullOrWhiteSpace(_loadMoreError))
+                        {
+                            <MudText Typo="Typo.caption" Class="trace-load-more-status trace-load-more-error">@_loadMoreError</MudText>
+                        }
+                        else if (_isLoadingMore)
+                        {
+                            <MudText Typo="Typo.caption" Class="trace-load-more-status">Loading more...</MudText>
+                        }
+                        <MudButton Variant="Variant.Outlined" Size="Size.Small" Disabled="@(!_hasMore || _isLoadingMore)" OnClick="LoadMoreAsync">Load more</MudButton>
+                    </div>
+                </MudPaper>
+            }
+        }
+    }
+
+    <MudText Typo="Typo.body2" Class="back-link">
+        <a href="/events">Back to search</a>
+    </MudText>
+</MudContainer>
+
+@code {
+    [Parameter]
+    public string TraceId { get; set; } = string.Empty;
+
+    private bool IsLoading;
+    private string? Error;
+    private TraceEventsResponse? Trace;
+    private string? _loadedTraceId;
+    private string? _serviceFilter;
+    private string? _kindFilter;
+    private string? _spanFilter;
+    private string? _textFilter;
+    private int _currentPage;
+    private bool _hasMore;
+    private bool _isLoadingMore;
+    private string? _loadMoreError;
+    private const int PageSize = 200;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (string.Equals(_loadedTraceId, TraceId, StringComparison.Ordinal) && Trace is not null)
+        {
+            return;
+        }
+
+        IsLoading = true;
+        Error = null;
+        Trace = null;
+        _loadMoreError = null;
+        _currentPage = 0;
+        _hasMore = false;
+
+        try
+        {
+            var query = new Dictionary<string, string?>
+            {
+                ["page"] = "1",
+                ["pageSize"] = PageSize.ToString()
+            };
+            var requestUri = QueryHelpers.AddQueryString($"/api/traces/{Uri.EscapeDataString(TraceId)}/events", query);
+            Trace = await Http.GetFromJsonAsync<TraceEventsResponse>(requestUri);
+            _loadedTraceId = TraceId;
+            if (Trace is not null)
+            {
+                _currentPage = Math.Max(Trace.Page, 1);
+                _hasMore = Trace.Items.Count < Trace.TotalCount;
+            }
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            Error = "Trace not found.";
+        }
+        catch (HttpRequestException ex)
+        {
+            Error = $"Failed to load trace: {ex.Message}";
+        }
+        catch (Exception)
+        {
+            Error = "Failed to load trace due to an unexpected error.";
+        }
+        finally
+        {
+            IsLoading = false;
+        }
+    }
+
+    private async Task LoadMoreAsync()
+    {
+        if (_isLoadingMore || Trace is null)
+        {
+            return;
+        }
+
+        if (Trace.Items.Count >= Trace.TotalCount)
+        {
+            _hasMore = false;
+            return;
+        }
+
+        _isLoadingMore = true;
+        _loadMoreError = null;
+
+        try
+        {
+            var nextPage = Math.Max(_currentPage, 1) + 1;
+            var query = new Dictionary<string, string?>
+            {
+                ["page"] = nextPage.ToString(),
+                ["pageSize"] = PageSize.ToString()
+            };
+            var requestUri = QueryHelpers.AddQueryString($"/api/traces/{Uri.EscapeDataString(TraceId)}/events", query);
+            var response = await Http.GetFromJsonAsync<TraceEventsResponse>(requestUri);
+            if (response is null)
+            {
+                _loadMoreError = "Failed to load more events.";
+                return;
+            }
+
+            if (response.Items.Count > 0)
+            {
+                Trace.Items.AddRange(response.Items);
+            }
+
+            Trace.TotalCount = response.TotalCount;
+            Trace.From = response.From ?? Trace.From;
+            Trace.To = response.To ?? Trace.To;
+            _currentPage = Math.Max(response.Page, nextPage);
+            _hasMore = Trace.Items.Count < Trace.TotalCount;
+        }
+        catch (HttpRequestException ex)
+        {
+            _loadMoreError = $"Failed to load more: {ex.Message}";
+        }
+        catch (Exception)
+        {
+            _loadMoreError = "Failed to load more due to an unexpected error.";
+        }
+        finally
+        {
+            _isLoadingMore = false;
+        }
+    }
+
+    private static string FormatTimestamp(DateTimeOffset value)
+        => value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+
+    private static string FormatDuration(TimeSpan duration)
+    {
+        if (duration < TimeSpan.Zero)
+        {
+            duration = duration.Duration();
+        }
+
+        if (duration.TotalHours >= 1)
+        {
+            return $"{(int)duration.TotalHours}h {duration.Minutes}m";
+        }
+
+        if (duration.TotalMinutes >= 1)
+        {
+            return $"{(int)duration.TotalMinutes}m {duration.Seconds}s";
+        }
+
+        return $"{Math.Max(0, (int)duration.TotalSeconds)}s";
+    }
+
+    private DateTimeOffset? GetTraceStart()
+        => Trace?.From ?? Trace?.Items?.FirstOrDefault()?.Timestamp;
+
+    private DateTimeOffset? GetTraceEnd()
+        => Trace?.To ?? Trace?.Items?.LastOrDefault()?.Timestamp;
+
+    private string RenderTimestamp(DateTimeOffset? timestamp)
+        => timestamp.HasValue ? FormatTimestamp(timestamp.Value) : "—";
+
+    private string RenderDuration()
+    {
+        var start = GetTraceStart();
+        var end = GetTraceEnd();
+        if (!start.HasValue || !end.HasValue)
+        {
+            return "—";
+        }
+
+        return FormatDuration(end.Value - start.Value);
+    }
+
+    private string RenderOffset(DateTimeOffset timestamp)
+    {
+        var start = GetTraceStart();
+        if (!start.HasValue)
+        {
+            return "—";
+        }
+
+        return FormatOffset(timestamp - start.Value);
+    }
+
+    private static string RenderSpanId(string? spanId)
+        => string.IsNullOrWhiteSpace(spanId) ? "—" : spanId;
+
+    private static string FormatOffset(TimeSpan offset)
+    {
+        var sign = offset < TimeSpan.Zero ? "-" : "+";
+        var duration = offset.Duration();
+
+        if (duration.TotalSeconds < 1)
+        {
+            return $"{sign}{duration.TotalSeconds:0.000}s";
+        }
+
+        if (duration.TotalMinutes < 1)
+        {
+            return $"{sign}{duration.TotalSeconds:0.0}s";
+        }
+
+        var minutes = (int)duration.TotalMinutes;
+        var seconds = duration.TotalSeconds - minutes * 60;
+        return $"{sign}{minutes}m {seconds:00.0}s";
+    }
+
+    private IReadOnlyList<string> BuildServiceList()
+    {
+        if (Trace?.Items is null || Trace.Items.Count == 0)
+        {
+            return new[] { "(none)" };
+        }
+
+        var services = Trace.Items
+            .Select(item => item.Service)
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(value => value)
+            .ToList();
+
+        return services.Count == 0 ? new[] { "(none)" } : services;
+    }
+
+    private IReadOnlyList<string> BuildServiceOptions()
+    {
+        if (Trace?.Items is null || Trace.Items.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        return Trace.Items
+            .Select(item => item.Service)
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(value => value)
+            .ToList();
+    }
+
+    private IReadOnlyList<string> BuildKindOptions()
+    {
+        if (Trace?.Items is null || Trace.Items.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        return Trace.Items
+            .Select(item => item.Kind)
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(value => value)
+            .ToList();
+    }
+
+    private IReadOnlyList<string> BuildSpanOptions()
+    {
+        if (Trace?.Items is null || Trace.Items.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        return Trace.Items
+            .Select(item => item.SpanId)
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Select(value => value!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(value => value)
+            .ToList();
+    }
+
+    private IReadOnlyList<TraceEventDto> BuildFilteredItems()
+    {
+        if (Trace?.Items is null || Trace.Items.Count == 0)
+        {
+            return Array.Empty<TraceEventDto>();
+        }
+
+        IEnumerable<TraceEventDto> items = Trace.Items;
+
+        if (!string.IsNullOrWhiteSpace(_serviceFilter))
+        {
+            items = items.Where(item => string.Equals(item.Service, _serviceFilter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(_kindFilter))
+        {
+            items = items.Where(item => string.Equals(item.Kind, _kindFilter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(_spanFilter))
+        {
+            items = items.Where(item => string.Equals(item.SpanId, _spanFilter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(_textFilter))
+        {
+            var search = _textFilter.Trim();
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                items = items.Where(item =>
+                    (item.Message?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false)
+                    || (item.Service?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false)
+                    || (item.Kind?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false)
+                    || (item.SpanId?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false));
+            }
+        }
+
+        return items.ToList();
+    }
+
+    private void ClearFilters()
+    {
+        _serviceFilter = null;
+        _kindFilter = null;
+        _spanFilter = null;
+        _textFilter = null;
+    }
+
+    private IReadOnlyList<KindMixItem> BuildKindMix()
+    {
+        if (Trace?.Items is null || Trace.Items.Count == 0)
+        {
+            return new[] { new KindMixItem("(none)", 0, 0) };
+        }
+
+        var total = Trace.Items.Count;
+        return Trace.Items
+            .Where(item => !string.IsNullOrWhiteSpace(item.Kind))
+            .GroupBy(item => item.Kind, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(group => group.Count())
+            .ThenBy(group => group.Key)
+            .Select(group =>
+            {
+                var count = group.Count();
+                var percent = total == 0 ? 0 : (double)count / total * 100;
+                return new KindMixItem(group.Key, count, percent);
+            })
+            .ToList();
+    }
+
+    private int BuildSpanCount()
+    {
+        if (Trace?.Items is null || Trace.Items.Count == 0)
+        {
+            return 0;
+        }
+
+        return Trace.Items
+            .Select(item => item.SpanId)
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Count();
+    }
+
+    private sealed record KindMixItem(string Kind, int Count, double Percent)
+    {
+        public string Label => $"{Kind} {Count} ({Percent:0.#}%)";
+    }
+}
